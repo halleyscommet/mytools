@@ -55,6 +55,10 @@
           <input type="checkbox" name="include_pr_refs" checked />
           Include pull request refs (code from every PR, even unmerged)
         </label>
+        <label class="check">
+          <input type="checkbox" name="keep_everything" checked />
+          Keep everything (save deleted and force-pushed branches and tags)
+        </label>
 
         <button type="submit">Add mirror</button>
       </form>
@@ -86,7 +90,7 @@
           {% if m.target %}<p class="meta url">→ {{ m.target }}</p>{% endif %}
           <p class="meta">
             Last sync: {{ m.last_sync.replace('T', ' ').replace('+00:00', ' UTC') if m.last_sync else 'never' }}
-            · {{ m.size }} · every {{ m.interval }} min{% if m.include_pr_refs %} · with PRs{% endif %}
+            · {{ m.size }} · every {{ m.interval }} min{% if m.include_pr_refs %} · with PRs{% endif %}{% if m.keep_everything %} · keeps everything{% endif %}
           </p>
           {% if m.last_error and not m.syncing %}
           <pre class="error">{{ m.last_error }}</pre>
@@ -108,6 +112,22 @@
             </form>
           </div>
 
+          {% if m.archived %}
+          <details>
+            <summary>Saved history ({{ m.archived|length }})</summary>
+            <p class="meta">
+              Deleted or overwritten upstream. To restore, in a clone of the download run
+              <code>git fetch ../{{ m.name }}.bundle 'refs/archive/*:refs/archive/*'</code>
+              then <code>git branch &lt;name&gt; &lt;commit&gt;</code>.
+            </p>
+            <ul class="archive-list">
+              {% for a in m.archived[:100] %}
+              <li><span>{{ a.when }}</span> <code>{{ a.original }}</code> <code>{{ a.sha }}</code></li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+
           <details>
             <summary>Settings</summary>
             <form class="tool-form" method="post" action="{{ url_for('mirror.edit', mirror_id=m.id) }}">
@@ -118,6 +138,10 @@
               <label class="check">
                 <input type="checkbox" name="include_pr_refs" {% if m.include_pr_refs %}checked{% endif %} />
                 Include pull request refs
+              </label>
+              <label class="check">
+                <input type="checkbox" name="keep_everything" {% if m.keep_everything %}checked{% endif %} />
+                Keep everything
               </label>
               <button class="small" type="submit">Save</button>
             </form>

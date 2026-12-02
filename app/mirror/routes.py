@@ -52,6 +52,9 @@ GIT_TIMEOUT_SECONDS = 30 * 60
 SCHEDULER_TICK_SECONDS = 60
 MAX_ERROR_CHARS = 2000
 EXCLUDED_REFS = ("refs/pull/*", "refs/merge-requests/*")
+ARCHIVE_PREFIX = "refs/archive/"
+# Hosts rebuild these on every push to the base branch; archiving them is noise.
+_NOISY_REF = re.compile(r"^refs/(pull|merge-requests)/\d+/merge$")
 
 # Git itself refuses any transport not listed here, so file://, ext:: etc. are
 # blocked even if a URL slips past validation.
@@ -193,6 +196,8 @@ def sync_mirror(mirror_id: str) -> None:
             # push. Set on every sync so setting changes apply to old mirrors.
             _git("config", "--replace-all", "remote.origin.fetch",
                  "+refs/*:refs/*", cwd=repo)
+            # Archived refs exist only here: never fetch over or prune them.
+            _git("config", "--add", "remote.origin.fetch", f"^{ARCHIVE_PREFIX}*", cwd=repo)
             if not record.get("include_pr_refs"):
                 for excluded in EXCLUDED_REFS:
                     _git("config", "--add", "remote.origin.fetch", f"^{excluded}", cwd=repo)
@@ -203,7 +208,11 @@ def sync_mirror(mirror_id: str) -> None:
                 if stale:
                     subprocess.run(["git", "update-ref", "--stdin"], cwd=repo, env=GIT_ENV,
                                    input=stale, text=True, check=True, timeout=GIT_TIMEOUT_SECONDS)
-            _git("fetch", "--prune", "--prune-tags", "--quiet", "origin", cwd=repo)
+            before = _list_refs(repo) if record.get("keep_everything") else {}
+            # No auto-gc: it could drop commits before they are archived.
+            _git("-c", "gc.auto=0", "fetch", "--prune", "--prune-tags", "--quiet",
+                 "origin", cwd=repo)
+            archived = _archive_lost_refs(repo, before) if before else 0
             # Match the source's default branch.
             head = _git("ls-remote", "--symref", "origin", "HEAD", cwd=repo)
             match = re.search(r"^ref: (refs/heads/\S+)\s+HEAD", head, re.MULTILINE)
@@ -214,15 +223,70 @@ def sync_mirror(mirror_id: str) -> None:
                 _git("push", "--force", "--prune", "--", record["target"],
                      "refs/*:refs/*", *(f"^{e}" for e in EXCLUDED_REFS), cwd=repo)
             size = sum(f.stat().st_size for f in repo.rglob("*") if f.is_file())
-            _update_record(
-                mirror_id, last_sync=_now(), last_error="", size_bytes=size
-            )
+            changes = {"last_sync": _now(), "last_error": "", "size_bytes": size}
+            if archived:
+                changes["last_archived"] = _now()
+            _update_record(mirror_id, **changes)
         except Exception as error:  # surfaced in the UI
             message = redact(str(error))
             for url in (record.get("source", ""), record.get("target", "")):
                 if url:
                     message = message.replace(url, redact(url))
             _update_record(mirror_id, last_error=message[:MAX_ERROR_CHARS])
+
+
+def _list_refs(repo: Path) -> dict[str, str]:
+    out = _git("for-each-ref", "--format=%(objectname) %(refname)", cwd=repo)
+    refs = {}
+    for line in out.splitlines():
+        sha, name = line.split(" ", 1)
+        if not name.startswith(ARCHIVE_PREFIX):
+            refs[name] = sha
+    return refs
+
+
+def _archive_lost_refs(repo: Path, before: dict[str, str]) -> int:
+    """Save every ref the fetch deleted or rewrote (force-push, moved tag)
+    under refs/archive/<UTC time>/..., so its commits are never lost."""
+    after = _list_refs(repo)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    commands = []
+    for name, old in before.items():
+        new = after.get(name)
+        if new == old or _NOISY_REF.match(name):
+            continue
+        if new is not None:
+            fast_forward = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", old, new],
+                cwd=repo, env=GIT_ENV, capture_output=True,
+            ).returncode == 0
+            if fast_forward and not name.startswith("refs/tags/"):
+                continue
+        archive_name = f"{ARCHIVE_PREFIX}{stamp}/{name.removeprefix('refs/')}"
+        commands.append(f"create {archive_name} {old}\n")
+    if commands:
+        subprocess.run(["git", "update-ref", "--stdin"], cwd=repo, env=GIT_ENV,
+                       input="".join(commands), text=True, check=True,
+                       timeout=GIT_TIMEOUT_SECONDS)
+    return len(commands)
+
+
+def list_archived(mirror_id: str) -> list[dict[str, str]]:
+    repo = _repo_path(mirror_id)
+    if not (repo / "HEAD").exists():
+        return []
+    out = _git("for-each-ref", "--sort=-refname", "--format=%(objectname:short) %(refname)",
+               ARCHIVE_PREFIX.rstrip("/"), cwd=repo)
+    entries = []
+    for line in out.splitlines():
+        sha, name = line.split(" ", 1)
+        stamp, _, original = name.removeprefix(ARCHIVE_PREFIX).partition("/")
+        try:
+            when = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").strftime("%Y-%m-%d %H:%M UTC")
+        except ValueError:
+            when = stamp
+        entries.append({"ref": name, "original": original, "sha": sha, "when": when})
+    return entries
 
 
 def _sync_in_background(mirror_id: str) -> None:
@@ -307,6 +371,8 @@ def index():
                 "target": redact(record.get("target", "")),
                 "interval": record.get("interval_minutes", DEFAULT_INTERVAL_MINUTES),
                 "include_pr_refs": bool(record.get("include_pr_refs")),
+                "keep_everything": bool(record.get("keep_everything")),
+                "archived": list_archived(mirror_id),
                 "last_sync": record.get("last_sync", ""),
                 "last_error": record.get("last_error", ""),
                 "size": _format_size(record.get("size_bytes")),
@@ -334,6 +400,7 @@ def add():
     ]
     target = request.form.get("target", "").strip()
     include_pr_refs = request.form.get("include_pr_refs") == "on"
+    keep_everything = request.form.get("keep_everything") == "on"
     interval = _parse_interval(request.form.get("interval", ""))
 
     if not sources:
@@ -365,6 +432,7 @@ def add():
                 "target": target,
                 "interval_minutes": interval,
                 "include_pr_refs": include_pr_refs,
+                "keep_everything": keep_everything,
                 "created_at": _now(),
             }
             added.append(mirror_id)
@@ -406,6 +474,7 @@ def edit(mirror_id: str):
     changes: dict = {
         "interval_minutes": _parse_interval(request.form.get("interval", "")),
         "include_pr_refs": request.form.get("include_pr_refs") == "on",
+        "keep_everything": request.form.get("keep_everything") == "on",
     }
     target = request.form.get("target")
     if target is not None:

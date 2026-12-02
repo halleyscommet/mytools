@@ -271,3 +271,23 @@ details .tool-form {
   width: auto;
   accent-color: #fff;
 }
+
+code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+}
+
+.archive-list {
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+  font-size: 0.75rem;
+  color: #ccc;
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.archive-list span {
+  color: #888;
+}
