@@ -51,6 +51,11 @@
           value="{{ default_interval }}"
         />
 
+        <label class="check">
+          <input type="checkbox" name="include_pr_refs" checked />
+          Include pull request refs (code from every PR, even unmerged)
+        </label>
+
         <button type="submit">Add mirror</button>
       </form>
 
@@ -81,7 +86,7 @@
           {% if m.target %}<p class="meta url">→ {{ m.target }}</p>{% endif %}
           <p class="meta">
             Last sync: {{ m.last_sync.replace('T', ' ').replace('+00:00', ' UTC') if m.last_sync else 'never' }}
-            · {{ m.size }} · every {{ m.interval }} min
+            · {{ m.size }} · every {{ m.interval }} min{% if m.include_pr_refs %} · with PRs{% endif %}
           </p>
           {% if m.last_error and not m.syncing %}
           <pre class="error">{{ m.last_error }}</pre>
@@ -110,6 +115,10 @@
               <input type="text" name="target" value="{{ m.target }}" placeholder="none" autocomplete="off" />
               <label>Sync every (minutes)</label>
               <input type="number" name="interval" min="{{ min_interval }}" value="{{ m.interval }}" />
+              <label class="check">
+                <input type="checkbox" name="include_pr_refs" {% if m.include_pr_refs %}checked{% endif %} />
+                Include pull request refs
+              </label>
               <button class="small" type="submit">Save</button>
             </form>
           </details>

@@ -188,13 +188,21 @@ def sync_mirror(mirror_id: str) -> None:
                 _git("remote", "add", "origin", record["source"], cwd=repo)
             else:
                 _git("remote", "set-url", "origin", record["source"], cwd=repo)
-            # Every ref (branches, tags, notes, ...) except the hosts' read-only
-            # PR/MR refs, which can be enormous and are refused on push.
-            # Set on every sync so older mirrors pick it up too.
+            # Every ref (branches, tags, notes, ...). The hosts' read-only PR/MR
+            # refs are opt-in per mirror: they can be large and are refused on
+            # push. Set on every sync so setting changes apply to old mirrors.
             _git("config", "--replace-all", "remote.origin.fetch",
                  "+refs/*:refs/*", cwd=repo)
-            for excluded in EXCLUDED_REFS:
-                _git("config", "--add", "remote.origin.fetch", f"^{excluded}", cwd=repo)
+            if not record.get("include_pr_refs"):
+                for excluded in EXCLUDED_REFS:
+                    _git("config", "--add", "remote.origin.fetch", f"^{excluded}", cwd=repo)
+                # Fetch --prune ignores excluded refs, so drop any left over
+                # from when the option was on.
+                stale = _git("for-each-ref", "--format=delete %(refname)",
+                             *(e.removesuffix("/*") for e in EXCLUDED_REFS), cwd=repo)
+                if stale:
+                    subprocess.run(["git", "update-ref", "--stdin"], cwd=repo, env=GIT_ENV,
+                                   input=stale, text=True, check=True, timeout=GIT_TIMEOUT_SECONDS)
             _git("fetch", "--prune", "--prune-tags", "--quiet", "origin", cwd=repo)
             # Match the source's default branch.
             head = _git("ls-remote", "--symref", "origin", "HEAD", cwd=repo)
@@ -202,7 +210,9 @@ def sync_mirror(mirror_id: str) -> None:
             if match:
                 _git("symbolic-ref", "HEAD", match.group(1), cwd=repo)
             if record.get("target"):
-                _git("push", "--mirror", "--", record["target"], cwd=repo)
+                # Like --mirror, but never tries to push PR/MR refs.
+                _git("push", "--force", "--prune", "--", record["target"],
+                     "refs/*:refs/*", *(f"^{e}" for e in EXCLUDED_REFS), cwd=repo)
             size = sum(f.stat().st_size for f in repo.rglob("*") if f.is_file())
             _update_record(
                 mirror_id, last_sync=_now(), last_error="", size_bytes=size
@@ -296,6 +306,7 @@ def index():
                 "source": redact(record.get("source", "")),
                 "target": redact(record.get("target", "")),
                 "interval": record.get("interval_minutes", DEFAULT_INTERVAL_MINUTES),
+                "include_pr_refs": bool(record.get("include_pr_refs")),
                 "last_sync": record.get("last_sync", ""),
                 "last_error": record.get("last_error", ""),
                 "size": _format_size(record.get("size_bytes")),
@@ -322,6 +333,7 @@ def add():
         if line.strip()
     ]
     target = request.form.get("target", "").strip()
+    include_pr_refs = request.form.get("include_pr_refs") == "on"
     interval = _parse_interval(request.form.get("interval", ""))
 
     if not sources:
@@ -352,6 +364,7 @@ def add():
                 "source": source,
                 "target": target,
                 "interval_minutes": interval,
+                "include_pr_refs": include_pr_refs,
                 "created_at": _now(),
             }
             added.append(mirror_id)
@@ -390,7 +403,10 @@ def sync_all():
 @mirror_bp.route("/<mirror_id>/edit", methods=["POST"])
 @login_required
 def edit(mirror_id: str):
-    changes: dict = {"interval_minutes": _parse_interval(request.form.get("interval", ""))}
+    changes: dict = {
+        "interval_minutes": _parse_interval(request.form.get("interval", "")),
+        "include_pr_refs": request.form.get("include_pr_refs") == "on",
+    }
     target = request.form.get("target")
     if target is not None:
         target = target.strip()

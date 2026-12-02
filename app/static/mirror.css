@@ -255,3 +255,19 @@ details summary {
 details .tool-form {
   margin-top: 0.75rem;
 }
+
+.tool-form label.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 0.8rem;
+  color: #ccc;
+  cursor: pointer;
+}
+
+.tool-form label.check input {
+  width: auto;
+  accent-color: #fff;
+}
