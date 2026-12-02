@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Repo Mirror</title>
+    {% if any_syncing %}<meta http-equiv="refresh" content="5" />{% endif %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='mirror.css') }}" />
+  </head>
+  <body>
+    <main class="card tool-card">
+      <p class="eyebrow">My Tools</p>
+      <h1>Repo Mirror</h1>
+      <p class="lead">
+        Paste git URLs to keep a full mirror (every branch and tag) on the server.
+        Add a push target to forward one repo on to another host.
+      </p>
+
+      {% with messages = get_flashed_messages() %}
+      {% if messages %}
+      <p class="message">{{ messages[0] }}</p>
+      {% endif %}
+      {% endwith %}
+
+      <form class="tool-form" method="post" action="{{ url_for('mirror.add') }}">
+        <label for="sources">Repo URLs (one per line)</label>
+        <textarea
+          id="sources"
+          name="sources"
+          rows="3"
+          placeholder="https://github.com/user/repo.git"
+          autocomplete="off"
+          required
+        ></textarea>
+
+        <label for="target">Push target (optional, one repo only)</label>
+        <input
+          type="text"
+          id="target"
+          name="target"
+          placeholder="https://user:token@codeberg.org/user/repo.git"
+          autocomplete="off"
+        />
+
+        <label for="interval">Sync every (minutes)</label>
+        <input
+          type="number"
+          id="interval"
+          name="interval"
+          min="{{ min_interval }}"
+          value="{{ default_interval }}"
+        />
+
+        <button type="submit">Add mirror</button>
+      </form>
+
+      {% if mirrors %}
+      <div class="list-head">
+        <h2>Mirrors ({{ mirrors|length }})</h2>
+        <form method="post" action="{{ url_for('mirror.sync_all') }}">
+          <button class="small" type="submit">Sync all</button>
+        </form>
+      </div>
+
+      <ul class="mirror-list">
+        {% for m in mirrors %}
+        <li class="mirror">
+          <div class="mirror-title">
+            <strong>{{ m.name }}</strong>
+            {% if m.syncing %}
+            <span class="badge busy">syncing…</span>
+            {% elif m.last_error %}
+            <span class="badge bad">error</span>
+            {% elif m.last_sync %}
+            <span class="badge ok">ok</span>
+            {% else %}
+            <span class="badge">pending</span>
+            {% endif %}
+          </div>
+          <p class="meta url">{{ m.source }}</p>
+          {% if m.target %}<p class="meta url">→ {{ m.target }}</p>{% endif %}
+          <p class="meta">
+            Last sync: {{ m.last_sync.replace('T', ' ').replace('+00:00', ' UTC') if m.last_sync else 'never' }}
+            · {{ m.size }} · every {{ m.interval }} min
+          </p>
+          {% if m.last_error and not m.syncing %}
+          <pre class="error">{{ m.last_error }}</pre>
+          {% endif %}
+
+          <div class="actions">
+            <form method="post" action="{{ url_for('mirror.sync_now', mirror_id=m.id) }}">
+              <button class="small" type="submit" {% if m.syncing %}disabled{% endif %}>Sync now</button>
+            </form>
+            {% if m.cloned %}
+            <a class="small button-link" href="{{ url_for('mirror.bundle', mirror_id=m.id) }}">Download</a>
+            {% endif %}
+            <form
+              method="post"
+              action="{{ url_for('mirror.delete', mirror_id=m.id) }}"
+              onsubmit="return confirm('Delete the mirror of {{ m.name }}? The source repo is not touched.')"
+            >
+              <button class="small danger" type="submit">Delete</button>
+            </form>
+          </div>
+
+          <details>
+            <summary>Settings</summary>
+            <form class="tool-form" method="post" action="{{ url_for('mirror.edit', mirror_id=m.id) }}">
+              <label>Push target</label>
+              <input type="text" name="target" value="{{ m.target }}" placeholder="none" autocomplete="off" />
+              <label>Sync every (minutes)</label>
+              <input type="number" name="interval" min="{{ min_interval }}" value="{{ m.interval }}" />
+              <button class="small" type="submit">Save</button>
+            </form>
+          </details>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+
+      <div class="footer-links">
+        <a class="text-link" href="{{ url_for('index') }}">Back to dashboard</a>
+      </div>
+    </main>
+  </body>
+</html>
