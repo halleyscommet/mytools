@@ -13,7 +13,7 @@ The yt-dlp downloader uses `ffmpeg` for format merging when needed.
 
 ## Repo Mirror
 
-`/mirror` keeps bare mirrors (all branches and tags) of git repos in `data/mirrors/`
+`/mirror` keeps true mirrors (every ref except GitHub PR / GitLab MR refs) of git repos in `data/mirrors/`
 and re-fetches each one on its own interval. Give a repo a push target and every
 sync also runs `git push --mirror` to it, e.g.
 `https://user:token@codeberg.org/user/repo.git`. Tokens in URLs are stored in

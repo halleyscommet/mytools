@@ -51,6 +51,7 @@ MIN_INTERVAL_MINUTES = 5
 GIT_TIMEOUT_SECONDS = 30 * 60
 SCHEDULER_TICK_SECONDS = 60
 MAX_ERROR_CHARS = 2000
+EXCLUDED_REFS = ("refs/pull/*", "refs/merge-requests/*")
 
 # Git itself refuses any transport not listed here, so file://, ext:: etc. are
 # blocked even if a URL slips past validation.
@@ -185,14 +186,15 @@ def sync_mirror(mirror_id: str) -> None:
             if not (repo / "HEAD").exists():
                 _git("init", "--bare", "--quiet", str(repo))
                 _git("remote", "add", "origin", record["source"], cwd=repo)
-                # Branches and tags only: skips refs/pull/* etc., which can be
-                # enormous and which GitHub refuses on push.
-                _git("config", "--replace-all", "remote.origin.fetch",
-                     "+refs/heads/*:refs/heads/*", cwd=repo)
-                _git("config", "--add", "remote.origin.fetch",
-                     "+refs/tags/*:refs/tags/*", cwd=repo)
             else:
                 _git("remote", "set-url", "origin", record["source"], cwd=repo)
+            # Every ref (branches, tags, notes, ...) except the hosts' read-only
+            # PR/MR refs, which can be enormous and are refused on push.
+            # Set on every sync so older mirrors pick it up too.
+            _git("config", "--replace-all", "remote.origin.fetch",
+                 "+refs/*:refs/*", cwd=repo)
+            for excluded in EXCLUDED_REFS:
+                _git("config", "--add", "remote.origin.fetch", f"^{excluded}", cwd=repo)
             _git("fetch", "--prune", "--prune-tags", "--quiet", "origin", cwd=repo)
             # Match the source's default branch.
             head = _git("ls-remote", "--symref", "origin", "HEAD", cwd=repo)
